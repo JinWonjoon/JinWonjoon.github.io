@@ -86,23 +86,42 @@
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   };
 
-  // ---- camera: follows the mouse anywhere on the page (relative to the photo). Before the first mouse move and on
-  //      touch screens it sways slowly so the depth is visible; once a mouse is used it only follows the mouse and
-  //      eases back to the centre when the cursor leaves the window.
+  // Mouse tracks the viewport. Touch and pen use the photo itself as the full range.
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   let tx = 0, ty = 0, cx = 0, cy = 0, px = 1, py = 1;
   let mouse = false, last = performance.now(), ready = false, visible = true, W = 0, H = 0;
+  let activePointer = null;
 
   // -1 .. 1 on each side of the photo centre, scaled by the room up to that window edge (the photo is off-centre)
   const norm = (v, c, size) => Math.max(-1, Math.min(1, (v - c) / Math.max(1, v < c ? c : size - c)));
   addEventListener('pointermove', (e) => {
-    if (e.pointerType !== 'mouse') return;
+    if (e.pointerType !== 'mouse' || activePointer !== null) return;
     const r = root.getBoundingClientRect();
     tx = norm(e.clientX, r.left + r.width / 2, innerWidth);
     ty = norm(e.clientY, r.top + r.height / 2, innerHeight);
     mouse = true;
   }, {passive: true});
-  document.documentElement.addEventListener('mouseleave', () => { tx = ty = 0; });
+  document.documentElement.addEventListener('mouseleave', () => {
+    if (mouse) tx = ty = 0;
+  });
+  const trackPhoto = (e) => {
+    if (e.pointerId !== activePointer) return;
+    const r = root.getBoundingClientRect();
+    tx = norm(e.clientX - r.left, r.width / 2, r.width);
+    ty = norm(e.clientY - r.top, r.height / 2, r.height);
+  };
+  root.addEventListener('pointerdown', (e) => {
+    if (!e.isPrimary || e.pointerType === 'mouse' || activePointer !== null) return;
+    activePointer = e.pointerId;
+    mouse = false;
+    root.setPointerCapture(activePointer);
+    trackPhoto(e);
+  });
+  root.addEventListener('pointermove', trackPhoto);
+  root.addEventListener('lostpointercapture', (e) => {
+    // Capture ends on lift or when the browser takes over for scrolling or zooming.
+    if (e.pointerId === activePointer) activePointer = null;
+  });
   new IntersectionObserver((es) => { visible = es[0].isIntersecting; }).observe(root);
 
   const resize = () => {
@@ -123,12 +142,12 @@
     if (!ready || !visible) return;
     resize();
     let gx = tx, gy = ty;
-    if (!mouse) {   // no mouse yet (or a touch screen): slow sway, so the depth is visible
+    if (!mouse && activePointer === null) {
       const t = now / 1000;
       gx = reduceMotion ? 0 : 0.6 * Math.sin(t * 0.6);
       gy = reduceMotion ? 0 : 0.25 * Math.sin(t * 0.85 + 1.2);
     }
-    const k = 1 - Math.exp(-dt * 4.5);
+    const k = 1 - Math.exp(-dt * (activePointer === null ? 4.5 : 16));
     cx += (gx - cx) * k;
     cy += (gy - cy) * k;
     if (Math.abs(cx - px) + Math.abs(cy - py) < 2e-5) return;
@@ -143,6 +162,7 @@
     upload(0, fg);
     upload(1, bg);
     upload(2, data);
+    root.style.touchAction = 'pan-y pinch-zoom';
     ready = true;
     requestAnimationFrame(frame);
     setTimeout(() => root.classList.add('is-3d'), 60);   // fade the canvas in over the static photo
